@@ -1,0 +1,30 @@
+name: Send email
+on:
+  workflow_dispatch:
+    inputs:
+      subject:
+        required: true
+      message:
+        required: true
+      test_only:
+        description: Send only to myself
+        type: boolean
+        default: true
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save @supabase/supabase-js@2 nodemailer@6
+      - run: node email.mjs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          SUBJECT: ${{ inputs.subject }}
+          MESSAGE: ${{ inputs.message }}
+          TEST_ONLY: ${{ inputs.test_only }}
