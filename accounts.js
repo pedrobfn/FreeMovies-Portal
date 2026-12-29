@@ -1,6 +1,6 @@
 // Accounts and favorites (Supabase). Paste your two PUBLIC values below.
 const SUPABASE_URL = 'https://adqmbqdbfghcpnbnyhve.supabase.co';
-const SUPABASE_KEY = 'PASTE_PUBLISHABLE_KEY'; // never paste the secret key here
+const SUPABASE_KEY = 'sb_publishable_hzSeQ6uK4DfE_9UF9FIc4A_UpOMSk0q'; // never paste the secret key here
 
 (() => {
     const ready = window.supabase && SUPABASE_URL.startsWith('https://') && !SUPABASE_KEY.startsWith('PASTE');
