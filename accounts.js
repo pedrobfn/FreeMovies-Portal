@@ -159,8 +159,12 @@ const SUPABASE_KEY = 'sb_publishable_hzSeQ6uK4DfE_9UF9FIc4A_UpOMSk0q'; // never 
 
     $('google').onclick = async () => {
         if (!db) return;
-        const { error } = await db.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname } });
-        if (error) $('auth-msg').textContent = error.message;
+          $('google').onclick = async () => {
+    if (!db) return;
+    const { error } = await db.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } } });
+    if (error) $('auth-msg').textContent = error.message;
+  };
+
     };
 
     mode(false);
