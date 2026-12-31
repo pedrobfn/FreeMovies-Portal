@@ -39,7 +39,7 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
     document.body.insertAdjacentHTML('beforeend', `<nav id="nav" aria-label="Main">
         <button id="nav-browse" aria-current="page"><span>🎬</span>Browse</button>
         <button id="fav-toggle"><span>♥</span>Favorites <b id="fav-count"></b></button>
-        <button id="nav-family"><span>👨‍👩‍👧</span>Family Favorites</button>
+        <button id="nav-friends"><span>👥</span>Friend Favorites</button>
         <button id="account-open"><span>👤</span><em id="nav-name" style="font-style:normal">Sign in</em></button>
     </nav>
     <dialog id="account"><div class="sheet">
@@ -94,7 +94,7 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
         $('optin').checked = !!meta.email_opt_in;
         form.hidden = !!user;
         $('signed-in').hidden = !user;
-        if (!user) { favorites = new Map(); showFavs = false; showFamily = false; family = null; }
+        if (!user) { favorites = new Map(); showFavs = false; showFriends = false; shared = null; links = []; }
     }
 
     async function loadFavorites() {
@@ -114,14 +114,14 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
             : await db.from('favorites').insert({ user_id: user.id, movie_key: key, movie });
         if (error) return showStatus('Could not save that favorite. Try again.', 'error');
         had ? favorites.delete(key) : favorites.set(key, movie);
-        if (showFamily) await loadFamily();
-        if (showFavs || showFamily) renderMovies();
+        if (showFriends) await loadFriends();
+        if (showFavs || showFriends) renderMovies();
         paint();
     }
 
-    let modalMovie = null, showFamily = false, family = null, forced = null;
+    let modalMovie = null, showFriends = false, shared = null, forced = null, links = [];
 
-    // Family data comes from other people's accounts, so rebuild each movie from safe values only
+    // Friends' data comes from other accounts, so rebuild each movie from safe values only
     const RATINGS = ['G', 'PG', 'PG-13', 'R'];
     const APP_NAMES = ['Pluto TV', 'Tubi', 'Roku', 'Fandango', 'YouTube'];
     const text = (v, max) => String(v ?? '').replace(/[<>"`]/g, '').slice(0, max);
@@ -141,30 +141,80 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
     }
 
     // Returns every favorited movie with its number of fans (no user details)
-    async function loadFamily() {
-        const { data, error } = await db.rpc('family_favorites');
-        if (error) { family = []; return showStatus('Could not load Family Favorites.', 'error'); }
+    async function loadFriends() {
+        const mine = await db.rpc('my_friendships');
+        links = mine.data || [];
+        renderLinks();
+        const { data, error } = await db.rpc('friend_favorites');
+        if (error) { shared = []; return showStatus('Could not load Friend Favorites.', 'error'); }
         const current = new Map(mergeMovies(Object.values(movieDatabase).flat()).map(m => [keyOf(m), m]));
-        family = data.map(row => {
+        shared = data.map(row => {
             const m = safeMovie(row.movie);
             return { ...(current.get(keyOf(m)) || m), fans: Number(row.fans) };
         });
     }
 
-    async function openFamily() {
+    // Friend list and requests (names are inserted as plain text)
+    function renderLinks() {
+        const box = $('friend-list');
+        box.replaceChildren();
+        const groups = [['Requests for you', l => l.status === 'pending' && l.incoming], ['Waiting for reply', l => l.status === 'pending' && !l.incoming], ['Friends', l => l.status === 'accepted']];
+        for (const [title, match] of groups) {
+            const items = links.filter(match);
+            if (!items.length) continue;
+            box.append(Object.assign(document.createElement('strong'), { textContent: title }));
+            for (const l of items) {
+                const row = document.createElement('div');
+                row.className = 'friend-row';
+                row.append(Object.assign(document.createElement('span'), { textContent: `${l.name} · ${l.email}` }));
+                const button = (label, run) => row.append(Object.assign(document.createElement('button'), { type: 'button', textContent: label, onclick: async () => {
+                    const { error } = await run();
+                    if (error) showStatus('That did not work. Try again.', 'error');
+                    await refreshFriends();
+                } }));
+                const answer = status => () => db.from('friendships').update({ status }).eq('id', l.id);
+                const remove = () => db.from('friendships').delete().eq('id', l.id);
+                if (l.status === 'pending' && l.incoming) { button('Accept', answer('accepted')); button('Decline', answer('declined')); }
+                else button(l.status === 'accepted' ? 'Remove' : 'Cancel', remove);
+                box.append(row);
+            }
+        }
+    }
+
+    async function refreshFriends() {
+        await loadFriends();
+        renderMovies(); paint();
+    }
+
+    async function addFriend(e) {
+        e.preventDefault();
+        const msg = $('friend-msg');
+        msg.textContent = 'One moment...';
+        const { data, error } = await db.rpc('send_friend_request', { friend_email: $('friend-email').value });
+        if (error) return msg.textContent = 'Could not send the request.';
+        msg.textContent = data.message;
+        if (data.id) {
+            e.target.reset();
+            const sent = await db.functions.invoke('friend-email', { body: { id: data.id } });
+            msg.textContent = sent.error ? 'Request saved, but the email did not send. They can still accept in the app.' : 'Request sent and emailed.';
+        }
+        await refreshFriends();
+    }
+
+    async function openFriends() {
         if (!user) { mode(false); return dialog.showModal(); }
         $('search').value = ''; $('kids').checked = false; $('sort').value = '';
         filterByService('All');
-        showFamily = true; showFavs = false; family = null;
+        showFriends = true; showFavs = false; shared = null;
         window.scrollTo({ top: 0 });
         renderMovies(); paint();
-        await loadFamily();
+        await loadFriends();
         renderMovies(); paint();
     }
 
     function pickRandom() {
         const max = RATINGS.indexOf($('max-rating').value);
-        const pool = (family || []).filter(m => RATINGS.includes(m.rating) && RATINGS.indexOf(m.rating) <= max);
+        const pool = (shared || []).filter(m => RATINGS.includes(m.rating) && RATINGS.indexOf(m.rating) <= max);
         if (!pool.length) return $('pick-msg').textContent = `No favorited movies are rated ${$('max-rating').value} or lower.`;
         const movie = pool[Math.floor(Math.random() * pool.length)];
         $('pick-msg').textContent = `Tonight's pick: ${movie.title} (${movie.rating})`;
@@ -183,18 +233,18 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
         });
         $('fav-count').textContent = favorites.size || '';
         $('see-favs').textContent = `♥ My favorites (${favorites.size})`;
-        $('nav-browse').toggleAttribute('aria-current', !showFavs && !showFamily);
+        $('nav-browse').toggleAttribute('aria-current', !showFavs && !showFriends);
         $('fav-toggle').toggleAttribute('aria-current', showFavs);
-        $('nav-family').toggleAttribute('aria-current', showFamily);
-        for (const id of ['nav-browse', 'fav-toggle', 'nav-family']) if ($(id).hasAttribute('aria-current')) $(id).setAttribute('aria-current', 'page');
-        document.body.classList.toggle('family', showFamily);
-        $('family-panel').hidden = !showFamily;
-        $('pick').disabled = family === null;
-        if (showFamily) {
+        $('nav-friends').toggleAttribute('aria-current', showFriends);
+        for (const id of ['nav-browse', 'fav-toggle', 'nav-friends']) if ($(id).hasAttribute('aria-current')) $(id).setAttribute('aria-current', 'page');
+        document.body.classList.toggle('friends', showFriends);
+        $('friends-panel').hidden = !showFriends;
+        $('pick').disabled = shared === null;
+        if (showFriends) {
             const shown = window.visibleMovies();
-            $('section-title').textContent = 'Family Favorites';
-            $('section-subtitle').textContent = 'Movies favorited by 2 or more people.';
-            $('family-empty').textContent = family === null ? 'Loading...' : shown.length ? '' : 'No movies';
+            $('section-title').textContent = 'Friend Favorites';
+            $('section-subtitle').textContent = 'Movies favorited by 2 or more of you and your friends.';
+            $('friends-empty').textContent = shared === null ? 'Loading...' : shown.length ? '' : !links.some(l => l.status === 'accepted') ? 'Add friends to see shared favorites.' : 'No movies';
             document.querySelectorAll('#movies-grid .movie-card').forEach((card, i) => {
                 if (shown[i] && !card.querySelector('.fans')) card.lastElementChild.insertAdjacentHTML('beforeend', `<span class="fans" style="padding:0 12px 10px">♥ ${shown[i].fans} people</span>`);
             });
@@ -214,11 +264,11 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
     const baseVisible = window.visibleMovies, baseSwitch = window.switchCategory, baseOpen = window.openModal;
     window.visibleMovies = () => {
         if (forced) return forced;
-        if (!showFavs && !showFamily) return baseVisible();
+        if (!showFavs && !showFriends) return baseVisible();
         const current = new Map(mergeMovies(Object.values(movieDatabase).flat()).map(m => [keyOf(m), m]));
         const q = $('search').value.trim().toLowerCase();
-        const list = showFamily
-            ? (family || []).filter(m => m.fans >= 2).sort((a, b) => b.fans - a.fans || a.title.localeCompare(b.title))
+        const list = showFriends
+            ? (shared || []).filter(m => m.fans >= 2).sort((a, b) => b.fans - a.fans || a.title.localeCompare(b.title))
             : [...favorites].map(([key, saved]) => current.get(key) || saved);
         return list.filter(m =>
             m.title.toLowerCase().includes(q) && (!$('kids').checked || ['G', 'PG'].includes(m.rating)) &&
@@ -236,38 +286,47 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
     }, true);
 
     document.head.insertAdjacentHTML('beforeend', `<style>
-        body.family .cat-bar, body.family .platform-bar, body.family .toolbar { display:none !important; }
-        body.family #empty-state { display:none !important; }
-        #family-panel { padding:16px; margin-bottom:20px; border-radius:16px; background:#0f172a; border:1px solid #334155; display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
-        #family-panel[hidden] { display:none; }
-        #family-panel select, #family-panel button { min-height:44px; font-size:16px; padding:0 14px; border-radius:12px; background:#020617; border:1px solid #475569; color:#fff; }
-        #family-panel button { background:#4f46e5; border:0; font-weight:700; }
-        #family-panel p { width:100%; margin:0; }
+        body.friends .cat-bar, body.friends .platform-bar, body.friends .toolbar { display:none !important; }
+        body.friends #empty-state { display:none !important; }
+        #friends-panel { padding:16px; margin-bottom:20px; border-radius:16px; background:#0f172a; border:1px solid #334155; display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+        #friends-panel[hidden] { display:none; }
+        #friends-panel select, #friends-panel button { min-height:44px; font-size:16px; padding:0 14px; border-radius:12px; background:#020617; border:1px solid #475569; color:#fff; }
+        #friends-panel button { background:#4f46e5; border:0; font-weight:700; }
+        #friends-panel p { width:100%; margin:0; }
+        #friend-form { display:flex; gap:8px; width:100%; }
+        #friend-email { flex:1; min-width:0; min-height:44px; font-size:16px; padding:0 12px; border-radius:12px; background:#020617; border:1px solid #475569; color:#fff; }
+        #friend-list { width:100%; display:grid; gap:8px; }
+        .friend-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+        .friend-row span { flex:1; min-width:150px; overflow-wrap:anywhere; }
         .fans { font-size:12px; font-weight:700; color:#fda4af; }
     </style>`);
-    $('movies-grid').insertAdjacentHTML('beforebegin', `<div id="family-panel" hidden>
+    $('movies-grid').insertAdjacentHTML('beforebegin', `<div id="friends-panel" hidden>
         <label for="max-rating">Highest rating</label>
         <select id="max-rating">${RATINGS.map(r => `<option${r === 'PG' ? ' selected' : ''}>${r}</option>`).join('')}</select>
         <button type="button" id="pick">🎲 Pick a random movie</button>
         <p id="pick-msg" role="status"></p>
-        <p id="family-empty"></p>
+        <p id="friends-empty"></p>
+        <form id="friend-form"><input id="friend-email" type="email" placeholder="Friend's email" required><button>Add friend</button></form>
+        <p id="friend-msg" role="status"></p>
+        <div id="friend-list"></div>
     </div>`);
+    $('friend-form').onsubmit = addFriend;
     $('pick').onclick = pickRandom;
-    $('nav-family').onclick = openFamily;
+    $('nav-friends').onclick = openFriends;
     // A tap on a category tab leaves My Favorites
     document.querySelector('.cat-bar').addEventListener('click', e => {
         const tab = e.target.closest('.cat-btn');
         if (!tab) return;
-        showFamily = false; showFavs = false;
+        showFriends = false; showFavs = false;
         renderMovies(); paint();
     }, true);
     const baseReset = window.resetAll;
-    window.resetAll = () => { showFamily = false; showFavs = false; baseReset(); };
+    window.resetAll = () => { showFriends = false; showFavs = false; baseReset(); };
     $('modal-fav').onclick = () => { if (!user) closeModal(); toggle(modalMovie); };
 
     function showView(favs) {
         if (favs && !user) { mode(false); return dialog.showModal(); }
-        showFavs = favs; showFamily = false;
+        showFavs = favs; showFriends = false;
         dialog.close();
         renderMovies();
         paint();
@@ -312,5 +371,14 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
     };
 
     mode(false);
-    db?.auth.onAuthStateChange((_event, session) => setTimeout(() => { setUser(session?.user || null); loadFavorites(); }));
+    db?.auth.onAuthStateChange((_event, session) => setTimeout(() => { setUser(session?.user || null);
+        loadFavorites();
+        if (new URLSearchParams(location.search).has('requests')) sessionStorage.setItem('requests', '1');
+        if (sessionStorage.getItem('requests')) {
+            if (!user) { mode(false); if (!dialog.open) dialog.showModal(); return; }
+            sessionStorage.removeItem('requests');
+            history.replaceState(null, '', location.pathname);
+            openFriends();
+        }
+    }));
 })();
