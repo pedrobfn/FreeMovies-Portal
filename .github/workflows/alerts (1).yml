@@ -1,0 +1,30 @@
+name: Movie alerts
+on:
+  schedule:
+    - cron: '7 8 * * *'   # every day, about 8 AM Pacific
+      timezone: 'America/Los_Angeles'
+  workflow_dispatch:
+    inputs:
+      test_only:
+        description: Send only to myself
+        type: boolean
+        default: true
+concurrency:
+  group: movie-alerts
+jobs:
+  alerts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save @supabase/supabase-js@2 nodemailer@6
+      - run: node alerts.mjs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          TMDB_KEY: ${{ secrets.TMDB_KEY }}
+          TEST_ONLY: ${{ inputs.test_only }}
