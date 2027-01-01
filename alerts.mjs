@@ -1,4 +1,4 @@
-// Weekly emails: new movies on the list, and favorites no longer listed as free.
+// Digest emails: new movies on the list, and favorites no longer listed as free.
 // Public logs: never print addresses or names.
 import { readFileSync } from 'node:fs';
 import { createClient } from '@supabase/supabase-js';
@@ -10,19 +10,18 @@ const APPS = /^(pluto tv|tubi( tv)?|(the )?roku channel|youtube free)$|fandango.
 const db = createClient(SUPABASE_URL, SUPABASE_SECRET_KEY, { auth: { persistSession: false } });
 const ok = ({ data, error }) => { if (error) throw new Error(error.message); return data; };
 const saved = ok(await db.from('email_state').select('data').eq('id', 'alerts').maybeSingle())?.data;
-const state = { seen: saved?.seen || [], gone: saved?.gone || [] };
-const seen = new Set(state.seen), gone = new Set(state.gone);
+const state = { gone: saved?.gone || [], sent: saved?.sent || [], last: saved?.last || '' };
+const gone = new Set(state.gone), emailed = new Set(state.sent);
+const day = offset => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+const today = day(0), since = state.last || day(-2);
 
-// New movies since the last email
-const feed = Object.values(JSON.parse(readFileSync('movies.json', 'utf8')).db).flat();
+// Movies added since the last email that have not been sent yet
 const fresh = new Map();
-for (const m of feed) {
-  for (const s of m.sources || [{ service: m.service }]) {
-    const key = `${m.title}|${m.year}|${s.service}`;
-    if (!seen.has(key)) fresh.set(key, `${m.title} (${m.year}) on ${s.service}`);
-  }
+for (const m of Object.values(JSON.parse(readFileSync('movies.json', 'utf8')).db).flat()) {
+  const key = `${m.title}|${m.year}`;
+  if (m.addedAt >= since && !emailed.has(key)) fresh.set(key, `${m.title} (${m.year}) on ${(m.sources || [m]).map(s => s.service).join(', ')}`);
 }
-const news = saved ? [...fresh.values()] : []; // the first run only records a starting point
+const news = [...fresh.values()];
 
 // null = could not check, so say nothing
 const checked = new Map();
@@ -76,7 +75,7 @@ if (test) {
     try { await send(p.email, parts); keys.forEach(k => gone.add(k)); sent++; }
     catch { failed++; }
   }
-  if (sent || !failed) fresh.forEach((_, key) => seen.add(key));
-  ok(await db.from('email_state').upsert({ id: 'alerts', data: { seen: [...seen], gone: [...gone] } }));
+  if (sent || !failed) fresh.forEach((_, key) => emailed.add(key));
+  ok(await db.from('email_state').upsert({ id: 'alerts', data: { gone: [...gone], sent: [...emailed].slice(-1000), last: sent || !failed ? today : state.last } }));
   console.log(`Sent ${sent}, failed ${failed}`);
 }

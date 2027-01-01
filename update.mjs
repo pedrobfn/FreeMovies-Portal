@@ -88,4 +88,14 @@ for (const [category, queries] of Object.entries(categories)) {
 }
 if (!Object.values(db).some(list => list.length)) throw new Error('No movies found; keeping the previous site');
 const date = new Date().toLocaleDateString('en-US', { dateStyle: 'long', timeZone: 'America/Los_Angeles' });
-writeFileSync('movies.json', JSON.stringify({ date, db }));
+// firstSeen keeps each movie's first date, so one that drops off and returns is not "new" again
+let previous = {};
+try { previous = JSON.parse(readFileSync('movies.json', 'utf8')); } catch {}
+const keyOf = m => `${m.title.toLowerCase()}|${m.year}`;
+const firstSeen = previous.firstSeen || Object.fromEntries(Object.values(previous.db || {}).flat().map(m => [keyOf(m), '']));
+const today = new Date().toISOString().slice(0, 10);
+for (const m of Object.values(db).flat()) {
+  firstSeen[keyOf(m)] ??= today;
+  m.addedAt = firstSeen[keyOf(m)];
+}
+writeFileSync('movies.json', JSON.stringify({ date, db, firstSeen }));

@@ -10,7 +10,7 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
 
     document.head.insertAdjacentHTML('beforeend', `<style>
         body { padding-bottom: calc(84px + env(safe-area-inset-bottom)) !important; }
-        #nav { position:fixed; z-index:30; left:50%; transform:translateX(-50%); bottom:calc(10px + env(safe-area-inset-bottom)); display:flex; gap:4px; width:min(94vw,420px); padding:6px; border-radius:22px; background:rgba(15,23,42,.96); border:1px solid #334155; box-shadow:0 10px 30px rgba(0,0,0,.5); }
+        #nav { position:fixed; z-index:30; left:0; right:0; margin:0 auto; bottom:calc(10px + env(safe-area-inset-bottom)); display:flex; gap:4px; width:min(94vw,420px); padding:6px; border-radius:22px; background:rgba(15,23,42,.96); border:1px solid #334155; box-shadow:0 10px 30px rgba(0,0,0,.5); }
         #nav button { flex:1; min-height:52px; border-radius:16px; color:#cbd5e1; font-size:12px; font-weight:600; line-height:1.3; }
         #nav button span { display:block; font-size:20px; }
         #nav button[aria-current=page] { background:#4f46e5; color:#fff; }
@@ -150,7 +150,7 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
         const current = new Map(mergeMovies(Object.values(movieDatabase).flat()).map(m => [keyOf(m), m]));
         shared = data.map(row => {
             const m = safeMovie(row.movie);
-            return { ...(current.get(keyOf(m)) || m), fans: Number(row.fans) };
+            return { ...(current.get(keyOf(m)) || m), fans: Number(row.fans), names: (row.names || []).map(n => text(n, 30)) };
         });
     }
 
@@ -223,8 +223,15 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
         forced = null;
     }
 
+    const isNew = m => !!m?.addedAt && (Date.now() - Date.parse(m.addedAt)) / 86400000 < 5;
+    const newTag = () => Object.assign(document.createElement('span'), { className: 'tag', textContent: 'New' });
+
     function paint() {
         const list = window.visibleMovies();
+        document.querySelectorAll('#movies-grid .movie-card').forEach((card, i) => {
+            card.querySelectorAll('.tag').forEach(el => el.remove());
+            if (isNew(list[i])) card.lastElementChild.append(newTag());
+        });
         document.querySelectorAll('.fav').forEach(b => {
             const m = list[b.dataset.i];
             const on = !!m && favorites.has(keyOf(m));
@@ -246,7 +253,9 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
             $('section-subtitle').textContent = 'Movies favorited by 2 or more of you and your friends.';
             $('friends-empty').textContent = shared === null ? 'Loading...' : shown.length ? '' : !links.some(l => l.status === 'accepted') ? 'Add friends to see shared favorites.' : 'No movies';
             document.querySelectorAll('#movies-grid .movie-card').forEach((card, i) => {
-                if (shown[i] && !card.querySelector('.fans')) card.lastElementChild.insertAdjacentHTML('beforeend', `<span class="fans" style="padding:0 12px 10px">♥ ${shown[i].fans} people</span>`);
+                if (!shown[i] || card.querySelector('.fans')) return;
+                const who = shown[i].names?.length ? shown[i].names.join(', ') : `${shown[i].fans} people`;
+                card.lastElementChild.append(Object.assign(document.createElement('span'), { className: 'fans', textContent: `♥ ${who}` }));
             });
         } else if (showFavs) {
             $('section-title').textContent = 'My Favorites';
@@ -261,6 +270,40 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
         }
     }
 
+    $('modal-fav').insertAdjacentHTML('afterend', `<button type="button" id="report-open">Not free anymore?</button>
+        <form id="report-form" hidden><input id="report-note" maxlength="200" placeholder="Note (optional)"><button>Send report</button></form>
+        <p id="report-msg" role="status"></p>`);
+    document.head.insertAdjacentHTML('beforeend', `<style>
+        .tag { display:inline-block; margin:0 0 0 6px; background:#065f46; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; color:#fff; }
+        #report-open { display:block; margin:6px auto 0; min-height:36px; font-size:12px; color:#94a3b8; text-decoration:underline; }
+        #report-form { display:flex; gap:8px; margin-top:6px; }
+        #report-form[hidden] { display:none; }
+        #report-note { flex:1; min-width:0; min-height:40px; font-size:16px; padding:0 10px; border-radius:10px; background:#020617; border:1px solid #475569; color:#fff; }
+        #report-form button { padding:0 12px; border-radius:10px; background:#4f46e5; color:#fff; font-size:13px; font-weight:700; }
+        #report-msg { text-align:center; font-size:13px; color:#cbd5e1; }
+    </style>`);
+    function resetReport() {
+        $('report-form').hidden = true;
+        $('report-open').hidden = false;
+        $('report-note').value = $('report-msg').textContent = '';
+    }
+    $('report-open').onclick = () => {
+        if (!user) { closeModal(); mode(false); return dialog.showModal(); }
+        $('report-open').hidden = true;
+        $('report-form').hidden = false;
+    };
+    $('report-form').onsubmit = async e => {
+        e.preventDefault();
+        const movie = modalMovie;
+        $('report-form').hidden = true;
+        $('report-msg').textContent = 'Sending...';
+        const { data, error } = await db.from('movie_reports')
+            .insert({ movie_id: keyOf(movie), movie_title: movie.title, note: $('report-note').value.trim() || null })
+            .select('id').single();
+        if (error) return $('report-msg').textContent = error.code === '23505' ? 'You already reported this today.' : 'Could not send the report.';
+        $('report-msg').textContent = 'Reported—thanks!';
+        db.functions.invoke('report-email', { body: { id: data.id } });
+    };
     const baseVisible = window.visibleMovies, baseSwitch = window.switchCategory, baseOpen = window.openModal;
     window.visibleMovies = () => {
         if (forced) return forced;
@@ -275,7 +318,7 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
             (currentServiceFilter === 'All' || m.sources.some(s => s.service === currentServiceFilter)));
     };
     window.switchCategory = cat => { baseSwitch(cat); paint(); };
-    window.openModal = i => { modalMovie = window.visibleMovies()[i]; baseOpen(i); paint(); };
+    window.openModal = i => { modalMovie = window.visibleMovies()[i]; resetReport(); baseOpen(i); paint(); };
     // Redraw hearts whenever the grid is rebuilt
     new MutationObserver(paint).observe($('movies-grid'), { childList: true });
     document.addEventListener('click', e => {
@@ -298,7 +341,7 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
         #friend-list { width:100%; display:grid; gap:8px; }
         .friend-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
         .friend-row span { flex:1; min-width:150px; overflow-wrap:anywhere; }
-        .fans { font-size:12px; font-weight:700; color:#fda4af; }
+        .fans { width:100%; overflow-wrap:anywhere; font-size:12px; font-weight:700; color:#fda4af; }
     </style>`);
     $('movies-grid').insertAdjacentHTML('beforebegin', `<div id="friends-panel" hidden>
         <label for="max-rating">Highest rating</label>
@@ -335,6 +378,15 @@ const { SUPABASE_URL = '', SUPABASE_KEY = 'PASTE' } = window.CONFIG || {};
     $('fav-toggle').onclick = $('see-favs').onclick = () => showView(true);
     $('nav-browse').onclick = () => showView(false);
     $('account-open').onclick = () => { if (!user) mode(false); dialog.showModal(); };
+    // iOS can leave fixed bars mid-screen after the keyboard closes
+    const typing = el => el?.matches?.('input:not([type=checkbox]), textarea');
+    document.addEventListener('focusin', e => { if (typing(e.target)) $('nav').style.visibility = 'hidden'; });
+    document.addEventListener('focusout', () => setTimeout(() => {
+        if (typing(document.activeElement)) return;
+        window.scrollTo(window.scrollX, window.scrollY);
+        $('nav').style.visibility = '';
+    }, 100));
+
     $('account-close').onclick = () => dialog.close();
     $('auth-switch').onclick = () => mode(!signup);
 
